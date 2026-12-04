@@ -1,6 +1,10 @@
 package com.beehepbe.nywall
 
+import android.app.WallpaperManager
+import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.*
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
@@ -17,6 +21,10 @@ class NewYearWallpaperService : WallpaperService() {
     private class Flake(var x: Float, var y: Float, val r: Float, val speed: Float, val phase: Float)
 
     private inner class SnowEngine : Engine() {
+        private val prefs: SharedPreferences = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        private var speedKey = "home_speed"
+        private var yKey = "home_y"
+
         private val handler = Handler(Looper.getMainLooper())
         private var visible = false
         private var w = 0
@@ -24,8 +32,10 @@ class NewYearWallpaperService : WallpaperService() {
         private var last = System.nanoTime()
         private val flakes = ArrayList<Flake>()
         private val stars = ArrayList<FloatArray>()
-        private val buildings = ArrayList<FloatArray>()   // left, top, right
-        private val windows = ArrayList<FloatArray>()     // x, y
+        private val back = ArrayList<FloatArray>()    // left, top, right
+        private val front = ArrayList<FloatArray>()   // left, top, right
+        private val windows = ArrayList<FloatArray>() // x, y
+        private var winSize = 10f
         private var sky: Shader? = null
 
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -49,11 +59,22 @@ class NewYearWallpaperService : WallpaperService() {
             }
         }
 
+        // Android 14+: lock-screen-only engine uses the "lock" settings, otherwise "home"
+        private fun updateKeys() {
+            val lockOnly = Build.VERSION.SDK_INT >= 34 &&
+                (wallpaperFlags and WallpaperManager.FLAG_LOCK) != 0 &&
+                (wallpaperFlags and WallpaperManager.FLAG_SYSTEM) == 0
+            val k = if (lockOnly) "lock" else "home"
+            speedKey = "${k}_speed"; yKey = "${k}_y"
+        }
+
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             w = width; h = height
+            updateKeys()
             val rnd = Random(7)
+            val horizon = h * 0.80f
             sky = LinearGradient(
-                0f, 0f, 0f, h * 0.8f,
+                0f, 0f, 0f, horizon,
                 intArrayOf(0xFF140B3A.toInt(), 0xFF5B1A6E.toInt(), 0xFFD81B60.toInt(), 0xFFFF8F00.toInt(), 0xFFFFCC80.toInt()),
                 floatArrayOf(0f, 0.3f, 0.55f, 0.8f, 1f), Shader.TileMode.CLAMP
             )
@@ -66,30 +87,38 @@ class NewYearWallpaperService : WallpaperService() {
             }
             stars.clear()
             repeat(70) { stars += floatArrayOf(rnd.nextFloat() * w, rnd.nextFloat() * h * 0.4f, rnd.nextFloat() * 6.28f) }
-            buildings.clear(); windows.clear()
-            val base = h * 0.8f
+
+            back.clear(); front.clear(); windows.clear()
             var x = -10f
             while (x < w) {
+                val bw = w * (0.08f + rnd.nextFloat() * 0.10f)
+                back += floatArrayOf(x, h * (0.66f + rnd.nextFloat() * 0.12f), x + bw)
+                x += bw
+            }
+            winSize = w * 0.014f
+            val step = w * 0.034f
+            x = -10f
+            while (x < w) {
                 val bw = w * (0.07f + rnd.nextFloat() * 0.09f)
-                val bh = h * (0.06f + rnd.nextFloat() * 0.17f)
-                buildings += floatArrayOf(x, base - bh, x + bw)
-                var wy = base - bh + 18f
-                while (wy < base - 20f) {
-                    var wx = x + 10f
-                    while (wx < x + bw - 14f) {
+                val top = h * (0.72f + rnd.nextFloat() * 0.14f)
+                front += floatArrayOf(x, top, x + bw)
+                var wy = top + step
+                while (wy < top + h * 0.14f) {
+                    var wx = x + step * 0.5f
+                    while (wx < x + bw - winSize) {
                         if (rnd.nextFloat() < 0.4f) windows += floatArrayOf(wx, wy)
-                        wx += 22f
+                        wx += step
                     }
-                    wy += 30f
+                    wy += step * 1.2f
                 }
-                x += bw + 2f
+                x += bw
             }
         }
 
         override fun onVisibilityChanged(v: Boolean) {
             visible = v
             handler.removeCallbacks(frame)
-            if (v) { last = System.nanoTime(); handler.post(frame) }
+            if (v) { updateKeys(); last = System.nanoTime(); handler.post(frame) }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
@@ -108,7 +137,8 @@ class NewYearWallpaperService : WallpaperService() {
             val dt = ((now - last) / 1e9f).coerceAtMost(0.05f)
             last = now
             val t = now / 1e9f
-            val base = h * 0.8f
+            val speedMul = prefs.getFloat(speedKey, 1f)
+            val yFrac = prefs.getFloat(yKey, 0.16f)
 
             // sky
             p.shader = sky; c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p); p.shader = null
@@ -122,7 +152,8 @@ class NewYearWallpaperService : WallpaperService() {
             p.alpha = 255
 
             // sun
-            val sx = w * 0.5f; val sy = base - h * 0.03f + sin(t * 0.3f) * 6f
+            val sx = w * 0.5f
+            val sy = h * 0.74f + sin(t * 0.3f) * 6f
             p.shader = RadialGradient(
                 sx, sy, w * 0.55f,
                 intArrayOf(0xFFFFF3E0.toInt(), 0x99FFB300.toInt(), 0x00FF6F00),
@@ -131,21 +162,21 @@ class NewYearWallpaperService : WallpaperService() {
             c.drawCircle(sx, sy, w * 0.55f, p); p.shader = null
             p.color = 0xFFFFF8E1.toInt(); c.drawCircle(sx, sy, w * 0.13f, p)
 
-            // city
+            // city: back layer, front layer (fills down to the screen bottom), windows, snow caps
+            p.color = 0xFF3A1457.toInt()
+            for (b in back) c.drawRect(b[0], b[1], b[2], h.toFloat(), p)
             p.color = 0xFF150B2B.toInt()
-            for (b in buildings) c.drawRect(b[0], b[1], b[2], base + 4f, p)
+            for (b in front) c.drawRect(b[0], b[1], b[2], h.toFloat(), p)
             p.color = 0xFFFFD54F.toInt()
-            for (wd in windows) c.drawRect(wd[0], wd[1], wd[0] + 9f, wd[1] + 14f, p)
-
-            // snowy ground
-            p.shader = LinearGradient(0f, base, 0f, h.toFloat(), 0xFFE3F2FD.toInt(), 0xFF90A4AE.toInt(), Shader.TileMode.CLAMP)
-            c.drawRect(0f, base, w.toFloat(), h.toFloat(), p); p.shader = null
+            for (wd in windows) c.drawRect(wd[0], wd[1], wd[0] + winSize, wd[1] + winSize * 1.5f, p)
+            p.color = 0xFFF5FAFF.toInt()
+            for (b in front) c.drawRect(b[0], b[1], b[2], b[1] + 6f, p)
 
             // snow
             p.color = Color.WHITE
             for (f in flakes) {
-                f.y += f.speed * dt
-                f.x += sin(t * 0.8f + f.phase) * 20f * dt
+                f.y += f.speed * speedMul * dt
+                f.x += sin(t * 0.8f + f.phase) * 20f * speedMul * dt
                 if (f.y > h + 10) { f.y = -10f; f.x = Random.nextFloat() * w }
                 p.alpha = (140 + f.r * 22).toInt().coerceAtMost(255)
                 c.drawCircle(f.x, f.y, f.r, p)
@@ -159,13 +190,14 @@ class NewYearWallpaperService : WallpaperService() {
             val vals = longArrayOf(d.toDays(), d.toHours() % 24, d.toMinutes() % 60, d.seconds % 60)
             val labels = arrayOf("gün", "sagat", "minut", "sekunt")
 
+            val ty = h * yFrac
             titlePaint.textSize = w * 0.13f
-            c.drawText("TÄZE ÝYLA", w / 2f, h * 0.16f, titlePaint)
+            c.drawText("TÄZE ÝYLA", w / 2f, ty, titlePaint)
             labelPaint.textSize = w * 0.045f
-            c.drawText("${target.year}", w / 2f, h * 0.16f + w * 0.08f, labelPaint)
+            c.drawText("${target.year}", w / 2f, ty + w * 0.08f, labelPaint)
 
             numPaint.textSize = w * 0.12f
-            val ny = h * 0.28f
+            val ny = ty + h * 0.12f
             for (i in 0..3) {
                 val cx = w * (0.125f + 0.25f * i)
                 c.drawText("%02d".format(vals[i]), cx, ny, numPaint)
